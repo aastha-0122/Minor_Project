@@ -33,7 +33,8 @@ class Medicine(db.Model):
         query = Batch.query.filter(
             Batch.medicine_id == self.id,
             Batch.expiry_date > today,
-            Batch.quantity > 0
+            Batch.quantity > 0,
+            Batch.lifecycle_status == 'Active'
         )
         if pharmacy_id:
             query = query.filter(Batch.pharmacy_id == pharmacy_id)

@@ -18,7 +18,7 @@ async function loadDashboardData() {
     await initCharts();
   } catch (error) {
     console.error("Failed to load dashboard data:", error);
-    showToast("Failed to load dashboard metrics.", "danger");
+    showToast(error.message || "Failed to load dashboard metrics.", "danger");
   }
 }
 

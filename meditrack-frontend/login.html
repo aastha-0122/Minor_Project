@@ -207,10 +207,10 @@
 
       try {
         const user = await auth.login(email, password, rememberMe);
-        showToast(`Welcome back, ${user.name}! Redirecting...`, 'success');
-        setTimeout(() => {
-          window.location.href = 'dashboard.html';
-        }, 800);
+        btnSpinner.classList.add('d-none');
+        btnText.innerHTML = '<i class="bi bi-check-circle me-1"></i>Signed in. Opening workspace…';
+        const dashboardUrl = new URL('./dashboard.html', window.location.href);
+        window.location.replace(dashboardUrl.href);
       } catch (err) {
         btnText.classList.remove('d-none');
         btnSpinner.classList.add('d-none');
@@ -219,15 +219,20 @@
       }
     });
 
-    function handlePasswordReset() {
+    async function handlePasswordReset() {
       const email = document.getElementById('resetEmailInput').value.trim();
       if (!email) {
         showToast('Please enter your registered email address.', 'warning');
         return;
       }
-      const modal = bootstrap.Modal.getInstance(document.getElementById('forgotPasswordModal'));
-      modal.hide();
-      showToast(`Password reset link sent to ${email}.`, 'success');
+      try {
+        const result = await api.requestPasswordReset(email);
+        const modal = bootstrap.Modal.getInstance(document.getElementById('forgotPasswordModal'));
+        modal.hide();
+        showToast(result.message, 'success');
+      } catch (error) {
+        showToast(error.message, 'danger');
+      }
     }
   </script>
 </body>

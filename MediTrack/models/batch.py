@@ -4,6 +4,7 @@ Maintains specific lot manufacturing dates, expiry horizons, purchase valuations
 """
 
 from datetime import datetime, date
+import secrets
 from extensions import db
 
 class Batch(db.Model):
@@ -19,6 +20,11 @@ class Batch(db.Model):
     expiry_date = db.Column(db.Date, nullable=False, index=True)
     quantity = db.Column(db.Integer, default=0, nullable=False)
     purchase_price = db.Column(db.Float, default=0.0, nullable=False)
+    lifecycle_status = db.Column(db.String(20), default='Active', nullable=False, index=True)
+    status_reason = db.Column(db.Text, nullable=True)
+    status_changed_by = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    status_changed_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    qr_token = db.Column(db.String(64), unique=True, index=True, default=lambda: secrets.token_urlsafe(32))
     
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
@@ -29,6 +35,7 @@ class Batch(db.Model):
     supplier = db.relationship('Supplier', back_populates='batches')
     stock_transactions = db.relationship('StockTransaction', back_populates='batch', lazy='dynamic')
     alerts = db.relationship('Alert', back_populates='batch', lazy='dynamic')
+    status_history = db.relationship('BatchStatusHistory', back_populates='batch', lazy='dynamic')
 
     @property
     def days_remaining(self):
@@ -76,6 +83,10 @@ class Batch(db.Model):
             'manufacturing_date': self.manufacturing_date.strftime('%Y-%m-%d') if self.manufacturing_date else None,
             'expiry_date': self.expiry_date.strftime('%Y-%m-%d') if self.expiry_date else None,
             'quantity': self.quantity,
+            'lifecycle_status': self.lifecycle_status or 'Active',
+            'status_reason': self.status_reason,
+            'status_changed_by': self.status_changed_by,
+            'status_changed_at': self.status_changed_at.strftime('%Y-%m-%d %H:%M:%S') if self.status_changed_at else None,
             'purchase_price': float(self.purchase_price),
             'days_remaining': self.days_remaining,
             'expiry_status': status,

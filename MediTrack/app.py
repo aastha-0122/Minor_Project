@@ -10,6 +10,7 @@ from config import config_by_name
 from models.user import User
 from routes import register_routes
 from services.expiry_service import ExpiryService
+from services.email_service import EmailService
 
 def create_app(config_name=None):
     """Application factory pattern"""
@@ -108,6 +109,14 @@ def create_app(config_name=None):
                     id="daily_expiry_scan",
                     replace_existing=True
                 )
+                scheduler.add_job(
+                    func=EmailService.dispatch_inventory_notifications,
+                    args=[app],
+                    trigger='interval',
+                    hours=24,
+                    id='daily_notification_digest',
+                    replace_existing=True
+                )
                 scheduler.start()
             except Exception as e:
                 print(f"[Scheduler Warning] Could not start APScheduler: {e}")
@@ -122,6 +131,8 @@ if __name__ == '__main__':
     with app.app_context():
         # Ensure database tables exist upon start
         db.create_all()
+        from database.migrations import upgrade_batch_lifecycle_schema
+        upgrade_batch_lifecycle_schema()
         print("Database schema verified.")
 
         # Check if seed data exists; if database is empty, automatically seed initial demo dataset

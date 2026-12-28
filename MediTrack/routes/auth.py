@@ -5,11 +5,16 @@ Provides session-based & Bearer token login, logout, and role-based guards.
 
 from functools import wraps
 from datetime import datetime, timezone
-from flask import Blueprint, request, jsonify, session
+from datetime import timedelta
+import hashlib
+import secrets
+from flask import Blueprint, request, jsonify, session, current_app
 from flask_login import login_user, logout_user, current_user, login_required
 from extensions import db
 from models.user import User
 from models.audit_log import AuditLog
+from models.notification import PasswordResetToken
+from services.email_service import EmailService
 
 auth_bp = Blueprint('auth', __name__, url_prefix='/api/auth')
 
@@ -139,3 +144,54 @@ def get_current_user_profile():
             return api_response(True, "Current user profile.", data={'user': user.to_dict()})
 
     return api_response(False, "Not authenticated.", error_code="UNAUTHORIZED", status_code=401)
+
+
+@auth_bp.route('/forgot-password', methods=['POST'])
+def forgot_password():
+    payload = request.get_json(silent=True) or {}
+    email = str(payload.get('email', '')).strip().lower()
+    if not email or '@' not in email or len(email) > 120:
+        return api_response(False, 'Enter a valid email address.', error_code='VALIDATION_ERROR', status_code=400)
+    user = User.query.filter_by(email=email, is_active=True).first()
+    if user:
+        now = datetime.utcnow()
+        PasswordResetToken.query.filter_by(user_id=user.id, used_at=None).update({'used_at': now})
+        raw_token = secrets.token_urlsafe(32)
+        token = PasswordResetToken(
+            user_id=user.id, token_hash=hashlib.sha256(raw_token.encode()).hexdigest(),
+            expires_at=now + timedelta(minutes=current_app.config.get('PASSWORD_RESET_TTL_MINUTES', 30)),
+            created_at=now
+        )
+        db.session.add(token)
+        db.session.commit()
+        EmailService.send_password_reset(user, raw_token)
+    return api_response(True, 'If an active account matches that address, password reset instructions will be sent.')
+
+
+@auth_bp.route('/reset-password', methods=['POST'])
+def reset_password():
+    payload = request.get_json(silent=True) or {}
+    raw_token = str(payload.get('token', '')).strip()
+    password = payload.get('password', '')
+    if not raw_token or not isinstance(password, str) or len(password) < 8:
+        return api_response(False, 'Provide a valid reset link and a password of at least 8 characters.', error_code='VALIDATION_ERROR', status_code=400)
+    digest = hashlib.sha256(raw_token.encode()).hexdigest()
+    token = PasswordResetToken.query.filter_by(token_hash=digest).first()
+    now = datetime.utcnow()
+    if not token or token.used_at or token.expires_at <= now or not token.user or not token.user.is_active:
+        return api_response(False, 'This password reset link is invalid or expired. Request a new link.', error_code='INVALID_RESET_TOKEN', status_code=400)
+    try:
+        token.user.set_password(password)
+        token.used_at = now
+        PasswordResetToken.query.filter(
+            PasswordResetToken.user_id == token.user_id,
+            PasswordResetToken.id != token.id,
+            PasswordResetToken.used_at.is_(None)
+        ).update({'used_at': now})
+        db.session.add(AuditLog(user_id=token.user_id, action='PASSWORD_RESET', entity_type='User',
+                                entity_id=str(token.user_id), details='Password reset completed using a one-time token.'))
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
+    return api_response(True, 'Password reset successfully. You can now sign in with the new password.')

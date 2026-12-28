@@ -65,6 +65,9 @@
         </a>
 
         <div class="nav-section-title">Administration</div>
+        <a href="partners.html" class="sidebar-item"><i class="bi bi-building"></i><span>Pharmacies &amp; Suppliers</span></a>
+        <a href="transfers.html" class="sidebar-item"><i class="bi bi-arrow-left-right"></i><span>Stock Transfers</span></a>
+        <a href="rescue.html" class="sidebar-item"><i class="bi bi-recycle"></i><span>Expiry Rescue</span></a>
         <a href="users.html" class="sidebar-item">
           <i class="bi bi-people-fill"></i>
           <span>Users</span>
@@ -283,6 +286,13 @@
           </div>
         </div>
 
+        <div class="card card-custom mb-4"><div class="card-header-custom"><h5 class="card-title-custom"><i class="bi bi-graph-up-arrow text-teal"></i>Demand Forecast & Stock-Out Prediction</h5><span class="badge bg-light border text-secondary">Existing linear trend model</span></div><div class="card-body-custom">
+          <div class="row g-3 align-items-end mb-3"><div class="col-md-5"><label class="form-label">Medicine</label><select id="forecastMedicine" class="form-select"></select></div><div class="col-md-4"><label class="form-label">Pharmacy</label><select id="forecastPharmacy" class="form-select"></select></div><div class="col-md-2"><label class="form-label">Horizon</label><select id="forecastHorizon" class="form-select"><option value="30">30 days</option><option value="60">60 days</option><option value="90">90 days</option></select></div><div class="col-md-1"><button class="btn btn-teal w-100" id="runForecastBtn" title="Run forecast"><i class="bi bi-play-fill"></i></button></div></div>
+          <div id="forecastMessage" class="alert alert-info">Choose a medicine and pharmacy to calculate its forecast.</div>
+          <div id="forecastMetrics" class="row g-3 mb-3 d-none"><div class="col-md-3"><div class="p-3 bg-light rounded"><div class="small text-secondary">Projected demand</div><strong id="forecastDemand">—</strong></div></div><div class="col-md-3"><div class="p-3 bg-light rounded"><div class="small text-secondary">Eligible stock now</div><strong id="forecastStock">—</strong></div></div><div class="col-md-3"><div class="p-3 bg-light rounded"><div class="small text-secondary">Estimated days remaining</div><strong id="forecastDays">—</strong></div></div><div class="col-md-3"><div class="p-3 bg-light rounded"><div class="small text-secondary">Predicted stock-out date</div><strong id="forecastStockout">—</strong></div></div></div>
+          <div class="border rounded p-2" style="height:300px"><canvas id="forecastChart"></canvas></div><div class="small text-secondary mt-2">Forecast uses recent recorded dispensing. This model does not produce confidence intervals; results are suppressed when recorded history is insufficient.</div>
+        </div></div>
+
         <!-- Report Table 1: Expiry Audit Report -->
         <div class="card card-custom mb-4">
           <div class="card-header-custom">
@@ -313,6 +323,12 @@
               </tbody>
             </table>
           </div>
+        </div>
+
+        <!-- Report Table 2: Low-Stock Summary Report -->
+        <div class="card card-custom mb-4">
+          <div class="card-header-custom"><h5 class="card-title-custom"><i class="bi bi-trash3 text-danger"></i>Disposal Register</h5><span class="badge bg-danger-subtle text-danger">Recorded write-offs</span></div>
+          <div class="table-responsive"><table class="table table-custom mb-0"><thead><tr><th>Batch</th><th>Medicine</th><th>Pharmacy</th><th>Disposed quantity</th><th>Recorded value</th><th>Action details</th></tr></thead><tbody id="reportDisposalTableBody"><tr><td colspan="6" class="text-center py-4">Loading disposal records…</td></tr></tbody></table></div>
         </div>
 
         <!-- Report Table 2: Low-Stock Summary Report -->

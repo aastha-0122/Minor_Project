@@ -13,6 +13,10 @@ from routes.availability import availability_bp
 from routes.alerts import alerts_bp
 from routes.reports import reports_bp
 from routes.users import users_bp
+from routes.partners import partners_bp
+from routes.notifications import notifications_bp
+from routes.transfers import transfers_bp
+from routes.rescue import rescue_bp
 from routes.auth import api_response
 
 def register_routes(app):
@@ -26,6 +30,10 @@ def register_routes(app):
     app.register_blueprint(alerts_bp)
     app.register_blueprint(reports_bp)
     app.register_blueprint(users_bp)
+    app.register_blueprint(partners_bp)
+    app.register_blueprint(notifications_bp)
+    app.register_blueprint(transfers_bp)
+    app.register_blueprint(rescue_bp)
 
     # Convenience aliases for frontend api.js direct compatibility
     @app.route('/api/transactions', methods=['GET'])

@@ -37,6 +37,7 @@ class AnalyticsService:
                 'expiry_date': b.expiry_date,
                 'days_remaining': b.days_remaining,
                 'is_expired': b.is_expired,
+                'lifecycle_status': b.lifecycle_status,
                 'pharmacy_id': b.pharmacy_id
             })
 
@@ -58,7 +59,7 @@ class AnalyticsService:
                 'category_breakdown': {}
             }
 
-        valid_df = df[~df['is_expired']]
+        valid_df = df[(~df['is_expired']) & (df['lifecycle_status'] == 'Active')]
         expired_df = df[df['is_expired']]
 
         cat_breakdown = df.groupby('category')['quantity'].sum().to_dict()
@@ -133,6 +134,8 @@ class AnalyticsService:
         Generates a 30-day consumption forecast using Scikit-Learn linear regression.
         Explicitly flagged as an estimate based on trend extrapolation.
         """
+        if future_days < 1 or future_days > 365:
+            return {'forecast_available': False, 'message': 'Forecast horizon must be between 1 and 365 days.'}
         cutoff = datetime.utcnow() - timedelta(days=90)
         query = StockTransaction.query.filter(
             StockTransaction.transaction_type == 'DISPENSE',
@@ -145,11 +148,21 @@ class AnalyticsService:
         if len(txns) < 3:
             return {
                 'forecast_available': False,
-                'message': 'Insufficient historical dispense records for statistical model.'
+                'message': 'Insufficient historical dispense records for statistical model.',
+                'records_used': len(txns), 'minimum_records': 3
             }
 
         records = [{'date': t.created_at.date(), 'qty': abs(t.quantity)} for t in txns]
         df = pd.DataFrame(records).groupby('date')['qty'].sum().reset_index()
+
+        history_days = int((df['date'].max() - df['date'].min()).days) if len(df) else 0
+        if len(df) < 3 or history_days < 14:
+            return {
+                'forecast_available': False,
+                'message': 'Reliable forecasting needs dispense activity on at least three dates spanning 14 days.',
+                'records_used': len(txns), 'days_with_demand': int(len(df)),
+                'history_days': history_days, 'minimum_history_days': 14
+            }
 
         df['day_num'] = (pd.to_datetime(df['date']) - pd.to_datetime(df['date'].min())).dt.days
 
@@ -165,13 +178,40 @@ class AnalyticsService:
             future_X = np.array([[last_day + i] for i in range(1, future_days + 1)])
             predictions = model.predict(future_X)
             # Clip negative predictions to 0
-            predicted_total = float(np.sum(np.clip(predictions, 0, None)))
+            positive_predictions = np.clip(predictions, 0, None)
+            predicted_total = float(np.sum(positive_predictions))
+            current_stock_query = Batch.query.filter(
+                Batch.medicine_id == medicine_id, Batch.quantity > 0,
+                Batch.expiry_date > date.today(), Batch.lifecycle_status == 'Active'
+            )
+            if pharmacy_id:
+                current_stock_query = current_stock_query.filter_by(pharmacy_id=pharmacy_id)
+            current_stock = int(sum(batch.quantity for batch in current_stock_query.all()))
+            daily_rate = float(np.mean(positive_predictions)) if len(positive_predictions) else 0.0
+            if current_stock <= 0:
+                days_remaining, stockout_date = 0, date.today()
+            elif daily_rate > 0:
+                days_remaining = int(np.ceil(current_stock / daily_rate))
+                stockout_date = date.today() + timedelta(days=days_remaining)
+            else:
+                days_remaining, stockout_date = None, None
+            forecast_series = [
+                {'date':(date.today()+timedelta(days=i+1)).isoformat(), 'demand_units':round(float(value),2)}
+                for i, value in enumerate(positive_predictions)
+            ]
 
             return {
                 'forecast_available': True,
                 'horizon_days': future_days,
                 'estimated_demand_units': round(predicted_total, 1),
-                'daily_average_projected': round(predicted_total / future_days, 2),
+                'daily_average_projected': round(daily_rate, 2),
+                'current_eligible_stock': current_stock,
+                'estimated_days_remaining': days_remaining,
+                'predicted_stockout_date': stockout_date.isoformat() if stockout_date else None,
+                'history_days': history_days,
+                'days_with_demand': int(len(df)),
+                'daily_forecast': forecast_series,
+                'confidence_interval_supported': False,
                 'notice': 'Forecast is an estimate based on linear trend of historical dispensing.'
             }
         except Exception as e:

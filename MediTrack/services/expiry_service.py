@@ -39,7 +39,7 @@ class ExpiryService:
         """
         def _execute_scan():
             today = date.today()
-            batches = Batch.query.filter(Batch.quantity > 0).all()
+            batches = Batch.query.filter(Batch.quantity > 0, Batch.lifecycle_status == 'Active').all()
             created_alerts_count = 0
 
             for batch in batches:

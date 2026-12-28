@@ -23,6 +23,20 @@ def search_medicine_availability():
     city_query = request.args.get('city', '').strip().lower()
     pincode_query = request.args.get('pincode', '').strip()
     status_filter = request.args.get('status', '').strip()
+    latitude = request.args.get('latitude', type=float)
+    longitude = request.args.get('longitude', type=float)
+    if (latitude is None) != (longitude is None):
+        return jsonify({'success':False,'message':'Provide both latitude and longitude.','error_code':'VALIDATION_ERROR'}), 400
+    if latitude is not None and (not -90 <= latitude <= 90 or not -180 <= longitude <= 180):
+        return jsonify({'success':False,'message':'Location coordinates are out of range.','error_code':'VALIDATION_ERROR'}), 400
+
+    def distance_km(lat, lon):
+        if latitude is None or lat is None or lon is None:
+            return None
+        from math import radians, sin, cos, asin, sqrt
+        dlat, dlon = radians(lat-latitude), radians(lon-longitude)
+        value = sin(dlat/2)**2 + cos(radians(latitude))*cos(radians(lat))*sin(dlon/2)**2
+        return round(6371 * 2 * asin(sqrt(value)), 1)
 
     today = date.today()
 
@@ -58,20 +72,21 @@ def search_medicine_availability():
                 Batch.medicine_id == med.id,
                 Batch.pharmacy_id == p_id,
                 Batch.expiry_date > today,
-                Batch.quantity > 0
+                Batch.quantity > 0,
+                Batch.lifecycle_status == 'Active'
             ).all()
 
             total_valid_units = sum(b.quantity for b in valid_batches)
 
-            if total_valid_units > 50:
+            if total_valid_units >= 50:
                 status_str = "Available"
                 qty_range = "50+ units"
-            elif total_valid_units > 10:
+            elif total_valid_units >= 20:
                 status_str = "Available"
                 qty_range = "20+ units"
             elif total_valid_units > 0:
                 status_str = "Limited Stock"
-                qty_range = f"{total_valid_units} units"
+                qty_range = "Limited quantity"
             else:
                 status_str = "Out of Stock"
                 qty_range = "0 units"
@@ -94,6 +109,9 @@ def search_medicine_availability():
                 'pharmacyName': pharmacy.name,
                 'city': pharmacy.city,
                 'pincode': pharmacy.pincode,
+                'latitude': pharmacy.latitude,
+                'longitude': pharmacy.longitude,
+                'distance_km': distance_km(pharmacy.latitude, pharmacy.longitude),
                 'address': pharmacy.address or f"{pharmacy.city}",
                 'contactPhone': pharmacy.contact or '1800-MEDITRACK',
                 'operatingHours': '24/7 Service' if 'Hospital' in pharmacy.name else '08:00 AM - 10:00 PM',
@@ -102,6 +120,9 @@ def search_medicine_availability():
                 'approxQuantity': qty_range,
                 'lastUpdated': 'Verified today'
             })
+
+    if latitude is not None:
+        results.sort(key=lambda item: (item['distance_km'] is None, item['distance_km'] if item['distance_km'] is not None else float('inf'), item['pharmacyName']))
 
     response_data = {
         'success': True,

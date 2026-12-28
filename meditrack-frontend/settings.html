@@ -65,6 +65,9 @@
         </a>
 
         <div class="nav-section-title">Administration</div>
+        <a href="partners.html" class="sidebar-item"><i class="bi bi-building"></i><span>Pharmacies &amp; Suppliers</span></a>
+        <a href="transfers.html" class="sidebar-item"><i class="bi bi-arrow-left-right"></i><span>Stock Transfers</span></a>
+        <a href="rescue.html" class="sidebar-item"><i class="bi bi-recycle"></i><span>Expiry Rescue</span></a>
         <a href="users.html" class="sidebar-item">
           <i class="bi bi-people-fill"></i>
           <span>Users</span>
@@ -185,6 +188,7 @@
                           <label class="form-label">Full Name & Title</label>
                           <input type="text" id="profName" class="form-control" value="Dr. Rajesh Sharma">
                         </div>
+
                         <div class="col-md-6">
                           <label class="form-label">Work Email</label>
                           <input type="email" id="profEmail" class="form-control" value="dr.sharma@meditrack.org">
@@ -305,6 +309,11 @@
                         </div>
 
                         <div class="form-check form-switch p-3 border rounded">
+                          <input class="form-check-input ms-0 me-3" type="checkbox" id="prefStockEmail" checked>
+                          <label class="form-check-label" for="prefStockEmail"><span class="fw-bold text-slate-800 d-block">Low-stock & out-of-stock email alerts</span><span class="small text-slate-500">Send an email when stock alerts are raised for your assigned pharmacy.</span></label>
+                        </div>
+
+                        <div class="form-check form-switch p-3 border rounded">
                           <input class="form-check-input ms-0 me-3" type="checkbox" id="prefBrowser" checked>
                           <label class="form-check-label" for="prefBrowser">
                             <span class="fw-bold text-slate-800 d-block">Browser / In-App Toast Alerts</span>
@@ -325,6 +334,9 @@
                         <button type="submit" class="btn btn-teal px-4 fw-semibold">Save Alert Preferences</button>
                       </div>
                     </form>
+                    <hr class="my-4">
+                    <h6 class="fw-bold">Recent email delivery history</h6>
+                    <div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Type</th><th>Subject</th><th>Status</th><th>When</th></tr></thead><tbody id="notificationHistoryBody"><tr><td colspan="4" class="text-secondary">Loading…</td></tr></tbody></table></div>
                   </div>
                 </div>
               </div>
@@ -397,6 +409,21 @@
   <script>
     document.addEventListener('DOMContentLoaded', async () => {
       const settings = await api.getSettings();
+      let notificationPreferences = settings.notifications || {};
+      if (!api.isMock()) {
+        try { notificationPreferences = await api.getNotificationPreferences(); }
+        catch (error) { showToast(error.message, 'danger'); }
+      }
+      document.getElementById('prefEmail').checked = notificationPreferences.emailAlerts !== false;
+      document.getElementById('prefStockEmail').checked = notificationPreferences.stockAlerts !== false;
+      document.getElementById('prefDigest').checked = notificationPreferences.dailyDigest !== false;
+      if (!api.isMock()) {
+        try {
+          const history = await api.getNotificationHistory();
+          const entries = history.items || [];
+          document.getElementById('notificationHistoryBody').innerHTML = entries.length ? entries.map(item => `<tr><td>${item.type}</td><td>${item.subject}</td><td><span class="badge ${item.status === 'SENT' ? 'text-bg-success' : 'text-bg-danger'}">${item.status}</span><div class="small text-secondary">${item.detail || ''}</div></td><td>${item.created_at || ''}</td></tr>`).join('') : '<tr><td colspan="4" class="text-secondary">No notifications recorded yet.</td></tr>';
+        } catch (error) { document.getElementById('notificationHistoryBody').innerHTML = `<tr><td colspan="4" class="text-danger">${error.message}</td></tr>`; }
+      } else document.getElementById('notificationHistoryBody').innerHTML = '<tr><td colspan="4" class="text-secondary">Connect the live backend to view delivery history.</td></tr>';
 
       // Populate Thresholds
       if (settings.thresholds) {
@@ -476,7 +503,8 @@
           browserAlerts: document.getElementById('prefBrowser').checked,
           dailyDigest: document.getElementById('prefDigest').checked
         };
-        await api.saveSettings({ notifications });
+        if (api.isMock()) await api.saveSettings({ notifications });
+        else await api.saveNotificationPreferences({ emailAlerts: notifications.emailAlerts, stockAlerts: document.getElementById('prefStockEmail').checked, dailyDigest: notifications.dailyDigest });
         showToast('Alert preferences saved.', 'success');
       });
 

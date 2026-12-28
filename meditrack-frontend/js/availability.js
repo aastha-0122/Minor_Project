@@ -5,11 +5,41 @@
  */
 
 let availabilityResults = [];
+let pharmacyMap = null;
+let pharmacyMarkers = null;
+
+function escapeAvailability(value) {
+  return String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+}
+
+function initializePharmacyMap() {
+  const element = document.getElementById('pharmacyMap');
+  if (!element || !window.L) return;
+  pharmacyMap = L.map(element).setView([20.5937, 78.9629], 5);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom:19, attribution:'&copy; OpenStreetMap contributors'}).addTo(pharmacyMap);
+  pharmacyMarkers = L.featureGroup().addTo(pharmacyMap);
+}
+
+function renderPharmacyMap(items) {
+  if (!pharmacyMap || !pharmacyMarkers) return;
+  pharmacyMarkers.clearLayers();
+  items.filter(item => Number.isFinite(Number(item.latitude)) && Number.isFinite(Number(item.longitude))).forEach(item => {
+    const marker = L.marker([Number(item.latitude), Number(item.longitude)]);
+    const distance = item.distance_km == null ? '' : `<br>${escapeAvailability(item.distance_km)} km away`;
+    marker.bindPopup(`<strong>${escapeAvailability(item.pharmacyName)}</strong><br>${escapeAvailability(item.status)} · ${escapeAvailability(item.approxQuantity)}${distance}`);
+    marker.addTo(pharmacyMarkers);
+  });
+  if (pharmacyMarkers.getLayers().length) pharmacyMap.fitBounds(pharmacyMarkers.getBounds().pad(0.15), {maxZoom:13});
+  else pharmacyMap.setView([20.5937, 78.9629], 5);
+  setTimeout(() => pharmacyMap.invalidateSize(), 80);
+}
 
 async function performAvailabilitySearch() {
   const medicineName = document.getElementById('searchMedicineInput')?.value || '';
   const city = document.getElementById('searchCityInput')?.value || '';
   const pincode = document.getElementById('searchPincodeInput')?.value || '';
+  const latitudeText = document.getElementById('searchLatitude')?.value || '';
+  const longitudeText = document.getElementById('searchLongitude')?.value || '';
   const activeFilterBtn = document.querySelector('.filter-status-btn.active');
   const statusFilter = activeFilterBtn ? activeFilterBtn.getAttribute('data-status') : 'All';
 
@@ -26,7 +56,8 @@ async function performAvailabilitySearch() {
   }
 
   try {
-    availabilityResults = await api.getAvailability(medicineName, city, pincode, statusFilter);
+    if ((latitudeText && !longitudeText) || (!latitudeText && longitudeText)) throw new Error('Enter both latitude and longitude, or use the location button.');
+    availabilityResults = await api.getAvailability(medicineName, city, pincode, statusFilter, latitudeText ? {latitude:Number(latitudeText),longitude:Number(longitudeText)} : {});
     renderAvailabilityResults(availabilityResults);
     if (countDisplay) {
       countDisplay.textContent = `${availabilityResults.length} Pharmacies Found`;
@@ -40,6 +71,7 @@ async function performAvailabilitySearch() {
 function renderAvailabilityResults(items) {
   const container = document.getElementById('availabilityResultsContainer');
   if (!container) return;
+  renderPharmacyMap(items);
 
   if (items.length === 0) {
     container.innerHTML = `
@@ -80,10 +112,10 @@ function renderAvailabilityResults(items) {
         <div class="card card-custom h-100 p-4 ${cardBorder}" style="border-left-width: 5px !important;">
           <div class="d-flex align-items-start justify-content-between mb-3">
             <div>
-              <h5 class="fw-bold text-slate-800 mb-1">${item.medicineName}</h5>
+              <h5 class="fw-bold text-slate-800 mb-1">${escapeAvailability(item.medicineName)}</h5>
               <div class="text-slate-500 small">
-                Generic: <span class="fw-semibold text-teal">${item.genericName}</span> &bull; 
-                Strength: <span class="fw-semibold">${item.strength}</span>
+                Generic: <span class="fw-semibold text-teal">${escapeAvailability(item.genericName)}</span> &bull;
+                Strength: <span class="fw-semibold">${escapeAvailability(item.strength)}</span>
               </div>
             </div>
             <div>${statusBadge}</div>
@@ -92,20 +124,22 @@ function renderAvailabilityResults(items) {
           <div class="bg-light p-3 rounded-3 mb-3 border">
             <div class="d-flex align-items-center gap-2 mb-2">
               <i class="bi bi-hospital fs-5 text-teal"></i>
-              <div class="fw-bold text-slate-800">${item.pharmacyName}</div>
+              <div class="fw-bold text-slate-800">${escapeAvailability(item.pharmacyName)}</div>
             </div>
             <div class="small text-slate-600 mb-1">
-              <i class="bi bi-geo-alt me-1 text-slate-400"></i>${item.address}, <strong>${item.city} - ${item.pincode}</strong>
+              <i class="bi bi-geo-alt me-1 text-slate-400"></i>${escapeAvailability(item.address)}, <strong>${escapeAvailability(item.city)} - ${escapeAvailability(item.pincode)}</strong>
             </div>
             <div class="small text-slate-600">
-              <i class="bi bi-clock me-1 text-slate-400"></i>${item.operatingHours || 'Normal Hours'}
+              <i class="bi bi-clock me-1 text-slate-400"></i>${escapeAvailability(item.operatingHours || 'Normal Hours')}
             </div>
           </div>
 
           <div class="d-flex align-items-center justify-content-between mt-auto pt-2 border-top">
             <div>
               <div class="small text-slate-400">Approx. Stock Availability</div>
-              <div class="fw-bold text-slate-700">${item.approxQuantity}</div>
+              <div class="fw-bold text-slate-700">${escapeAvailability(item.approxQuantity)}</div>
+              ${item.distance_km == null ? '' : `<div class="small text-teal">${escapeAvailability(item.distance_km)} km away</div>`}
+              ${item.latitude != null && item.longitude != null ? `<div class="small text-slate-500">Map: ${escapeAvailability(Number(item.latitude).toFixed(5))}, ${escapeAvailability(Number(item.longitude).toFixed(5))}</div>` : ''}
             </div>
             <div class="text-end">
               <div class="small text-slate-400">Last Verified</div>
@@ -114,17 +148,24 @@ function renderAvailabilityResults(items) {
           </div>
 
           <div class="d-flex gap-2 mt-3 pt-2">
-            <a href="tel:${item.contactPhone}" class="btn btn-outline-teal btn-sm flex-grow-1">
-              <i class="bi bi-telephone-fill me-1"></i>${item.contactPhone}
+            <a href="tel:${escapeAvailability(item.contactPhone)}" class="btn btn-outline-teal btn-sm flex-grow-1">
+              <i class="bi bi-telephone-fill me-1"></i>${escapeAvailability(item.contactPhone)}
             </a>
-            <button class="btn btn-teal btn-sm px-3" onclick="requestHoldModal('${item.medicineName}', '${item.pharmacyName}')">
-              <i class="bi bi-bookmark-check me-1"></i>Directions / Hold
-            </button>
+            ${item.latitude != null && item.longitude != null ? `<a class="btn btn-teal btn-sm px-3" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(item.latitude+','+item.longitude)}"><i class="bi bi-sign-turn-right me-1"></i>Directions</a>` : `<span class="btn btn-outline-secondary btn-sm px-3 disabled">No map coordinates</span>`}
           </div>
         </div>
       </div>
     `;
   }).join('');
+}
+
+function requestUserLocation() {
+  if (!navigator.geolocation) { showToast('Location services are not available in this browser.', 'warning'); return; }
+  navigator.geolocation.getCurrentPosition(position => {
+    document.getElementById('searchLatitude').value = position.coords.latitude.toFixed(6);
+    document.getElementById('searchLongitude').value = position.coords.longitude.toFixed(6);
+    performAvailabilitySearch();
+  }, error => showToast(error.message || 'Location permission was not granted. You can enter coordinates or search by city/postal code.', 'warning'), {enableHighAccuracy:true,timeout:10000,maximumAge:60000});
 }
 
 function requestHoldModal(medName, pharmacyName) {
@@ -141,6 +182,8 @@ function clearAvailabilityFilters() {
   if (document.getElementById('searchMedicineInput')) document.getElementById('searchMedicineInput').value = '';
   if (document.getElementById('searchCityInput')) document.getElementById('searchCityInput').value = '';
   if (document.getElementById('searchPincodeInput')) document.getElementById('searchPincodeInput').value = '';
+  if (document.getElementById('searchLatitude')) document.getElementById('searchLatitude').value = '';
+  if (document.getElementById('searchLongitude')) document.getElementById('searchLongitude').value = '';
 
   document.querySelectorAll('.filter-status-btn').forEach(b => {
     b.classList.remove('active', 'btn-teal');
@@ -158,6 +201,7 @@ function clearAvailabilityFilters() {
 
 function initAvailabilityUI() {
   const searchBtn = document.getElementById('executeSearchBtn');
+  document.getElementById('useMyLocationBtn')?.addEventListener('click', requestUserLocation);
   if (searchBtn) {
     searchBtn.addEventListener('click', (e) => {
       e.preventDefault();
@@ -188,6 +232,7 @@ function initAvailabilityUI() {
   });
 
   // Initial search load
+  initializePharmacyMap();
   performAvailabilitySearch();
 }
 

@@ -7,31 +7,87 @@
 let reportBatches = [];
 let reportMedicines = [];
 let reportTransactions = [];
+let reportDisposals = [];
 let consumptionChartInstance = null;
 let categoryDistributionChart = null;
+let forecastChartInstance = null;
 
 async function loadReportsData() {
   try {
     reportMedicines = await api.getMedicines();
     reportBatches = await api.getBatches();
     reportTransactions = await api.getTransactions();
+    reportDisposals = await api.getDisposals();
 
-    populateReportFilters();
+    await populateReportFilters();
     renderReportMetrics();
     renderReportTables();
+    renderDisposalRegister();
     initReportCharts();
+    initForecastUI();
   } catch (error) {
     console.error("Failed to load reports:", error);
     showToast("Failed to load reporting data.", "danger");
   }
 }
 
-function populateReportFilters() {
+function renderDisposalRegister() {
+  const tbody = document.getElementById('reportDisposalTableBody');
+  if (!tbody) return;
+  if (!reportDisposals.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="text-center text-secondary py-4">No disposal events recorded.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = reportDisposals.map(event => `<tr><td>${event.batch_number || ''}</td><td>${event.medicine_name || ''}</td><td>${event.pharmacy_name || ''}</td><td>${Number(event.quantity_at_action || 0)}</td><td>${formatCurrency(event.disposed_value || 0)}</td><td>${event.created_at || ''}<div class="small text-secondary">${event.user_name || 'System'} · ${event.reason || ''}</div></td></tr>`).join('');
+}
+
+async function populateReportFilters() {
   const medSelect = document.getElementById('reportMedicineFilter');
   if (medSelect) {
     medSelect.innerHTML = '<option value="All">All Medicines</option>' +
       reportMedicines.map(m => `<option value="${m.id}">${m.name}</option>`).join('');
   }
+  const pharmacies = await api.getPharmacies(true);
+  const forecastMedicine = document.getElementById('forecastMedicine');
+  const forecastPharmacy = document.getElementById('forecastPharmacy');
+  if (forecastMedicine) forecastMedicine.innerHTML = '<option value="">Select medicine</option>' + reportMedicines.map(m => `<option value="${m.raw_id || String(m.id).replace('MED-','')}">${m.name}</option>`).join('');
+  if (forecastPharmacy) forecastPharmacy.innerHTML = '<option value="">All pharmacies</option>' + pharmacies.map(p => `<option value="${p.id}">${p.name} · ${p.city}</option>`).join('');
+  const user = auth.getUser();
+  if (user?.pharmacy_id && forecastPharmacy) forecastPharmacy.value = String(user.pharmacy_id);
+}
+
+async function runDemandForecast() {
+  const medicineId = document.getElementById('forecastMedicine')?.value;
+  const pharmacyId = document.getElementById('forecastPharmacy')?.value || '';
+  const horizon = Number(document.getElementById('forecastHorizon')?.value || 30);
+  const message = document.getElementById('forecastMessage');
+  const metrics = document.getElementById('forecastMetrics');
+  if (!medicineId) { message.className='alert alert-warning'; message.textContent='Select a medicine to forecast demand.'; return; }
+  message.className='alert alert-info'; message.textContent='Analyzing dispense history…'; metrics.classList.add('d-none');
+  try {
+    const result = await api.getForecast(medicineId, pharmacyId, horizon);
+    if (!result.forecast_available) {
+      message.className='alert alert-warning';
+      message.textContent=result.message || 'Historical data is insufficient for a reliable forecast.';
+      if (forecastChartInstance) { forecastChartInstance.destroy(); forecastChartInstance=null; }
+      return;
+    }
+    message.className='alert alert-success';
+    message.textContent=`Based on ${result.days_with_demand} dispense dates across ${result.history_days} days of history. Confidence intervals are not supported by this model.`;
+    metrics.classList.remove('d-none');
+    document.getElementById('forecastDemand').textContent=`${result.estimated_demand_units} units / ${result.horizon_days} days`;
+    document.getElementById('forecastStock').textContent=`${result.current_eligible_stock} units`;
+    document.getElementById('forecastDays').textContent=result.estimated_days_remaining == null ? 'Not projected' : `${result.estimated_days_remaining} days`;
+    document.getElementById('forecastStockout').textContent=result.predicted_stockout_date || 'Not projected';
+    const ctx=document.getElementById('forecastChart');
+    if(forecastChartInstance)forecastChartInstance.destroy();
+    forecastChartInstance=new Chart(ctx,{type:'line',data:{labels:result.daily_forecast.map(row=>row.date),datasets:[{label:'Estimated daily demand (units)',data:result.daily_forecast.map(row=>row.demand_units),borderColor:'#0d9488',backgroundColor:'rgba(13,148,136,.12)',fill:true,tension:.25,pointRadius:2}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:true}},scales:{y:{beginAtZero:true,title:{display:true,text:'Units'}}}}});
+  } catch(error) { message.className='alert alert-danger'; message.textContent=error.message || 'Could not load forecast.'; }
+}
+
+function initForecastUI() {
+  const button=document.getElementById('runForecastBtn');
+  if(button && !button.dataset.bound){button.dataset.bound='true';button.addEventListener('click',runDemandForecast);}
 }
 
 function renderReportMetrics() {
@@ -112,24 +168,41 @@ function renderReportTables() {
 }
 
 function initReportCharts() {
-  // Chart 1: Monthly Consumption Comparison
+  const medicineByName = new Map(reportMedicines.map(m => [String(m.name).toLowerCase(), m]));
+  const monthKey = (date) => `${date.getFullYear()}-${date.getMonth()}`;
+  const now = new Date();
+  const previousMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const currentKey = monthKey(now);
+  const previousKey = monthKey(previousMonth);
+  const categories = [...new Set(reportMedicines.map(m => m.category || 'Uncategorized'))].sort();
+  const consumption = { current: Object.fromEntries(categories.map(c => [c, 0])), previous: Object.fromEntries(categories.map(c => [c, 0])) };
+  reportTransactions.filter(t => t.type === 'DISPENSE').forEach(t => {
+    const medicine = medicineByName.get(String(t.medicine_name || t.medicineName || '').toLowerCase());
+    if (!medicine) return;
+    const date = new Date(t.created_at || t.date);
+    if (Number.isNaN(date.getTime())) return;
+    const bucket = monthKey(date) === currentKey ? 'current' : monthKey(date) === previousKey ? 'previous' : null;
+    if (bucket) consumption[bucket][medicine.category || 'Uncategorized'] += Math.abs(Number(t.quantity) || 0);
+  });
+
+  // Chart 1: Monthly consumption derived from the transaction ledger.
   const ctx1 = document.getElementById('monthlyConsumptionChart');
   if (ctx1) {
     if (consumptionChartInstance) consumptionChartInstance.destroy();
     consumptionChartInstance = new Chart(ctx1, {
       type: 'bar',
       data: {
-        labels: ['Antibiotics', 'Analgesics', 'Antidiabetics', 'Cardiovascular', 'Respiratory', 'Other'],
+        labels: categories,
         datasets: [
           {
             label: 'Previous Month (Units)',
-            data: [420, 950, 310, 240, 180, 210],
+            data: categories.map(c => consumption.previous[c]),
             backgroundColor: '#94a3b8',
             borderRadius: 4
           },
           {
             label: 'Current Month (Units)',
-            data: [560, 1120, 380, 290, 240, 270],
+            data: categories.map(c => consumption.current[c]),
             backgroundColor: '#0d9488',
             borderRadius: 4
           }
@@ -149,16 +222,19 @@ function initReportCharts() {
     });
   }
 
-  // Chart 2: Category Distribution
+  // Chart 2: Current eligible stock valuation by medicine category.
   const ctx2 = document.getElementById('categoryValuationChart');
   if (ctx2) {
     if (categoryDistributionChart) categoryDistributionChart.destroy();
     categoryDistributionChart = new Chart(ctx2, {
       type: 'pie',
       data: {
-        labels: ['Antibiotics', 'Antidiabetics', 'Analgesics', 'Cardiovascular', 'Respiratory', 'Ophthalmic'],
+        labels: categories,
         datasets: [{
-          data: [35, 25, 15, 12, 8, 5],
+          data: categories.map(category => reportBatches.filter(b => {
+            const medicine = medicineByName.get(String(b.medicineName || '').toLowerCase());
+            return medicine?.category === category && b.expiryStatus !== 'Expired' && b.status !== 'Quarantined' && b.status !== 'Disposed';
+          }).reduce((sum, b) => sum + Math.max(0, Number(b.quantity) || 0) * Math.max(0, Number(b.purchasePrice) || 0), 0)),
           backgroundColor: ['#0d9488', '#0284c7', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899'],
           borderWidth: 1
         }]

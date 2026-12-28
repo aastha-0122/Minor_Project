@@ -49,16 +49,19 @@ function populateBatchSelectors() {
   const dispenseSelect = document.getElementById('dispenseBatchSelect');
   const adjustSelect = document.getElementById('adjustBatchSelect');
 
-  const options = '<option value="" disabled selected>-- Select Batch --</option>' +
-    availableBatches.map(b => `
-      <option value="${b.batchNumber}" data-qty="${b.quantity}" data-med="${b.medicineName}" data-medid="${b.medicineId}" data-status="${b.expiryStatus}">
+  const optionsFor = (dispenseOnly = false) => '<option value="" disabled selected>-- Select Batch --</option>' +
+    availableBatches.map(b => {
+      const lifecycle = b.lifecycleStatus || b.lifecycle_status || 'Active';
+      const expiry = b.expiryStatus || b.expiry_status;
+      const blocked = lifecycle !== 'Active' || expiry === 'Expired';
+      return `<option value="${b.batchNumber}" data-qty="${b.quantity}" data-med="${b.medicineName}" data-medid="${b.medicineId}" data-status="${expiry}" data-pharmacyid="${b.pharmacy_id ?? b.pharmacy ?? ''}" data-lifecycle="${lifecycle}" ${dispenseOnly && blocked ? 'disabled' : ''}>
         ${b.batchNumber} - ${b.medicineName} (Avail: ${b.quantity} &bull; ${b.expiryStatus})
-      </option>
-    `).join('');
+      </option>`;
+    }).join('');
 
-  if (receiveSelect) receiveSelect.innerHTML = options;
-  if (dispenseSelect) dispenseSelect.innerHTML = options;
-  if (adjustSelect) adjustSelect.innerHTML = options;
+  if (receiveSelect) receiveSelect.innerHTML = optionsFor();
+  if (dispenseSelect) dispenseSelect.innerHTML = optionsFor(true);
+  if (adjustSelect) adjustSelect.innerHTML = optionsFor();
 }
 
 function handleBatchSelectionChange(selectEl, infoContainerId, qtyInputId, isDispense = false) {
@@ -170,6 +173,31 @@ function filterTransactions() {
 // INVENTORY FORMS INITIALIZATION & STRICT VALIDATION
 // --------------------------------------------------------------------------
 function initInventoryForms() {
+  const selectScannedBatch = (selectId, infoId, qtyId, isDispense) => batch => {
+    const select = document.getElementById(selectId);
+    const number = batch.batch_number || batch.batchNumber;
+    if (!select || !Array.from(select.options).some(option => option.value === number)) {
+      showToast(`Batch ${number} is not in the current pharmacy selector. Refresh inventory and confirm the branch.`, 'warning');
+      return;
+    }
+    select.value = number;
+    select.dispatchEvent(new Event('change', {bubbles:true}));
+    const qty = document.getElementById(qtyId);
+    if (qty && isDispense) {
+      const medicineId = batch.medicine_id || batch.medicineId;
+      const pharmacyId = batch.pharmacy_id;
+      const eligible = availableBatches.filter(item => (item.medicine_id || item.medicineId) === medicineId && (api.isMock() ? item.pharmacy === pharmacyId : item.pharmacy_id === pharmacyId) && (item.lifecycleStatus || item.lifecycle_status || 'Active') === 'Active' && (item.expiryStatus || item.expiry_status) !== 'Expired');
+      qty.max = eligible.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
+    }
+    const info = document.getElementById(infoId);
+    if (info && batch.lifecycle_status && batch.lifecycle_status !== 'Active') {
+      info.insertAdjacentHTML('beforeend', `<div class="alert alert-warning mt-2 mb-0">Scanned batch status is ${batch.lifecycle_status}; it cannot be dispensed.</div>`);
+    }
+    showToast(`Batch ${number} identified. Verify pharmacy, status, and quantity before submitting.`, 'success');
+  };
+  document.getElementById('scanReceiveBatch')?.addEventListener('click', () => MediTrackScanner.open(selectScannedBatch('receiveBatchSelect','receiveBatchInfo','receiveQuantity',false)));
+  document.getElementById('scanDispenseBatch')?.addEventListener('click', () => MediTrackScanner.open(selectScannedBatch('dispenseBatchSelect','dispenseBatchInfo','dispenseQuantity',true)));
+
   // Batch selection listener for Dispense
   const dispenseBatchSelect = document.getElementById('dispenseBatchSelect');
   if (dispenseBatchSelect) {
@@ -267,19 +295,14 @@ function initInventoryForms() {
         return;
       }
 
-      if (qty > avail) {
-        showToast(`Cannot dispense ${qty} units. Only ${avail} units are available in batch ${batchNo}.`, "danger");
+      const pharmacyId = api.isMock() ? selected.getAttribute('data-pharmacyid') : Number(selected.getAttribute('data-pharmacyid'));
+      const eligibleTotal = availableBatches.filter(item => (item.medicine_id || item.medicineId) === medId && (api.isMock() ? item.pharmacy === pharmacyId : item.pharmacy_id === pharmacyId) && (item.lifecycleStatus || item.lifecycle_status || 'Active') === 'Active' && (item.expiryStatus || item.expiry_status) !== 'Expired').reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
+      if (qty > eligibleTotal) {
+        showToast(`Cannot dispense ${qty} units. Only ${eligibleTotal} eligible units are available at this pharmacy.`, "danger");
         return;
       }
 
-      if (status === 'Expired') {
-        showConfirm("Dispensing Warning", "This batch is flagged as EXPIRED. Are you sure an emergency authorization has been granted?", async () => {
-          proceedDispense(medId, medName, batchNo, qty, patientId, rxNumber, remarks);
-        });
-        return;
-      }
-
-      proceedDispense(medId, medName, batchNo, qty, patientId, rxNumber, remarks);
+      proceedDispense(medId, medName, batchNo, qty, patientId, rxNumber, remarks, pharmacyId);
     });
   }
 
@@ -333,12 +356,14 @@ function initInventoryForms() {
   document.getElementById('txnTypeFilter')?.addEventListener('change', filterTransactions);
 }
 
-async function proceedDispense(medId, medName, batchNo, qty, patientId, rxNumber, remarks) {
+async function proceedDispense(medId, medName, batchNo, qty, patientId, rxNumber, remarks, pharmacyId) {
   try {
     await api.createTransaction({
       medicineId: medId,
       medicineName: medName,
-      batchNumber: batchNo,
+      batchNumber: api.isMock() ? batchNo : undefined,
+      fefo: true,
+      pharmacyId,
       type: "DISPENSE",
       quantity: qty,
       user: auth.getUser()?.name || "Dr. Rajesh Sharma",

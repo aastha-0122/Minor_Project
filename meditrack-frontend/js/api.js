@@ -506,6 +506,8 @@ const SEED_DATA = {
       pharmacyName: "MediTrack Central Hospital Pharmacy",
       city: "Mumbai",
       pincode: "400001",
+      latitude: 18.9322,
+      longitude: 72.8347,
       status: "Available",
       approxQuantity: "250+ units",
       contactPhone: "+91 22 2456 7890",
@@ -521,6 +523,8 @@ const SEED_DATA = {
       pharmacyName: "Lifeline Care Chemist",
       city: "Mumbai",
       pincode: "400012",
+      latitude: 19.0028,
+      longitude: 72.8441,
       status: "Limited Stock",
       approxQuantity: "18 units",
       contactPhone: "+91 22 2411 3344",
@@ -536,6 +540,8 @@ const SEED_DATA = {
       pharmacyName: "MediTrack Central Hospital Pharmacy",
       city: "Mumbai",
       pincode: "400001",
+      latitude: 18.9322,
+      longitude: 72.8347,
       status: "Available",
       approxQuantity: "500+ units",
       contactPhone: "+91 22 2456 7890",
@@ -551,6 +557,8 @@ const SEED_DATA = {
       pharmacyName: "Metro Diabetes & Endocrine Hub",
       city: "Delhi",
       pincode: "110001",
+      latitude: 28.6315,
+      longitude: 77.2167,
       status: "Limited Stock",
       approxQuantity: "6 pens",
       contactPhone: "+91 11 2334 5566",
@@ -794,7 +802,8 @@ const api = {
     try {
       const response = await fetch(`${CONFIG.API_BASE_URL}${endpoint}`, {
         ...options,
-        headers
+        headers,
+        credentials: 'include'
       });
 
       if (!response.ok) {
@@ -815,7 +824,9 @@ const api = {
   async getMedicines() {
     if (!CONFIG.USE_MOCK_DATA) {
       try {
-        return await this.fetchWithAuth('/medicines');
+        const response = await this.fetchWithAuth('/medicines');
+        const records = response.data?.medicines || response.data || [];
+        return records.map(m => ({ ...m, id: m.id || `MED-${m.raw_id}`, minStock: m.minimum_stock ?? 50, totalStock: m.valid_stock ?? 0 }));
       } catch (e) { /* fall back to mock */ }
     }
     const medicines = getStore('medicines');
@@ -907,7 +918,23 @@ const api = {
   async getBatches() {
     if (!CONFIG.USE_MOCK_DATA) {
       try {
-        return await this.fetchWithAuth('/batches');
+        const response = await this.fetchWithAuth('/batches');
+        return (response.data || []).map(b => ({
+          ...b,
+          id: b.id || `BAT-${b.raw_id}`,
+          batchNumber: b.batch_number,
+          medicineId: b.medicine_id,
+          medicineName: b.medicine_name,
+          pharmacy_id: b.pharmacy_id,
+          supplier_id: b.supplier_id,
+          mfgDate: b.manufacturing_date,
+          expiryDate: b.expiry_date,
+          purchasePrice: b.purchase_price,
+          daysRemaining: b.days_remaining,
+          expiryStatus: b.expiry_status,
+          badgeClass: b.badge_class,
+          lifecycleStatus: b.lifecycle_status || 'Active'
+        }));
       } catch (e) { /* fall back */ }
     }
     const batches = getStore('batches');
@@ -978,6 +1005,121 @@ const api = {
     return batches[index];
   },
 
+  async updateBatchStatus(id, status, reason) {
+    if (!CONFIG.USE_MOCK_DATA) {
+      return this.fetchWithAuth('/batches/' + id + '/status', {
+        method: 'PATCH', body: JSON.stringify({ status, reason })
+      });
+    }
+    const batches = getStore('batches');
+    const batch = batches.find(item => item.id === id);
+    if (!batch) throw new Error('Batch not found.');
+    const previous = batch.lifecycleStatus || 'Active';
+    const transitions = {Active:['Quarantined'], Quarantined:['Active','Disposed','Returned'], Disposed:[], Returned:[]};
+    if (!transitions[previous]?.includes(status)) throw new Error(`Invalid status transition: ${previous} to ${status}.`);
+    if (!reason?.trim()) throw new Error('A reason is required for every status change.');
+    batch.lifecycleStatus = status;
+    batch.statusReason = reason.trim();
+    const history = getStore('batch_status_history');
+    history.unshift({batch_id:id,batch_number:batch.batchNumber,medicine_name:batch.medicineName,pharmacy_name:batch.pharmacy,previous_status:previous,new_status:status,reason:reason.trim(),quantity_at_action:Number(batch.quantity)||0,unit_value:Number(batch.purchasePrice)||0,disposed_value:(Number(batch.quantity)||0)*(Number(batch.purchasePrice)||0),user_name:auth.getUser()?.name||'Demo User',created_at:new Date().toISOString()});
+    setStore('batch_status_history', history);
+    if (status === 'Disposed' || status === 'Returned') batch.quantity = 0;
+    setStore('batches', batches);
+    return batch;
+  },
+
+  async getDisposals(pharmacyId = null) {
+    if (CONFIG.USE_MOCK_DATA) return getStore('batch_status_history').filter(row => row.new_status === 'Disposed');
+    const query = pharmacyId ? '?pharmacy_id=' + encodeURIComponent(pharmacyId) : '';
+    const response = await this.fetchWithAuth('/reports/disposals' + query);
+    return response.data || [];
+  },
+
+  async identifyBatch(code) {
+    if (CONFIG.USE_MOCK_DATA) {
+      const batch = getStore('batches').find(item => item.batchNumber?.toLowerCase() === code.trim().toLowerCase());
+      if (!batch) throw new Error('No batch matches this code.');
+      return { id:batch.id, batch_id:batch.id, batch_number:batch.batchNumber, medicine_id:batch.medicineId, medicine_name:batch.medicineName, pharmacy_name:batch.pharmacy, expiry_date:batch.expiryDate, manufacturing_date:batch.mfgDate, quantity:batch.quantity, lifecycle_status:batch.lifecycleStatus||'Active' };
+    }
+    const response = await this.fetchWithAuth('/batches/identify', {method:'POST',body:JSON.stringify({code})});
+    return response.data;
+  },
+
+  async getBatchLabel(id) {
+    if (CONFIG.USE_MOCK_DATA) throw new Error('QR labels require Live Flask API mode.');
+    const response = await this.fetchWithAuth('/batches/' + id + '/label');
+    return response.data;
+  },
+
+  async getNotificationPreferences() {
+    if (CONFIG.USE_MOCK_DATA) {
+      const settings = getStore('settings');
+      const saved = settings.notifications || {};
+      return {emailAlerts:saved.emailAlerts !== false,stockAlerts:saved.stockAlerts !== false,dailyDigest:saved.dailyDigest !== false};
+    }
+    return (await this.fetchWithAuth('/notifications/preferences')).data;
+  },
+
+  async saveNotificationPreferences(preferences) {
+    if (CONFIG.USE_MOCK_DATA) {
+      const settings = getStore('settings'); settings.notifications={...(settings.notifications||{}),...preferences}; setStore('settings',settings); return settings.notifications;
+    }
+    return (await this.fetchWithAuth('/notifications/preferences',{method:'PUT',body:JSON.stringify(preferences)})).data;
+  },
+
+  async getNotificationHistory() {
+    if (CONFIG.USE_MOCK_DATA) return [];
+    return (await this.fetchWithAuth('/notifications/history')).data;
+  },
+
+  async getTransfers() {
+    if (CONFIG.USE_MOCK_DATA) return [];
+    return (await this.fetchWithAuth('/transfers')).data || [];
+  },
+
+  async getForecast(medicineId, pharmacyId, days = 30) {
+    if (CONFIG.USE_MOCK_DATA) return {forecast_available:false,message:'Connect Live API mode to calculate a forecast from recorded dispense history.'};
+    const id = String(medicineId).replace('MED-','');
+    const params = new URLSearchParams({days:String(days)});
+    if (pharmacyId) params.set('pharmacy_id', pharmacyId);
+    const response = await this.fetchWithAuth('/reports/forecast/' + id + '?' + params.toString());
+    return response.data;
+  },
+
+  async getExpiryRescue() {
+    if (CONFIG.USE_MOCK_DATA) return {high_risk_batches:[],recommendations:[],potential_wastage_reduction:{units:0,value:0},message:'Connect Live API mode to analyze current batches and dispense history.'};
+    return (await this.fetchWithAuth('/rescue')).data;
+  },
+
+  async createRescueTransfer(recommendationId) {
+    if (CONFIG.USE_MOCK_DATA) throw new Error('Expiry rescue transfers require Live Flask API mode.');
+    return this.fetchWithAuth('/rescue/recommendations/' + recommendationId + '/transfer',{method:'POST'});
+  },
+
+  async createTransferRequest(data) {
+    if (CONFIG.USE_MOCK_DATA) throw new Error('Transfers require Live Flask API mode.');
+    return this.fetchWithAuth('/transfers', {method:'POST',headers:{'Idempotency-Key':data.requestKey},body:JSON.stringify(data)});
+  },
+
+  async transferAction(id, action, data = {}) {
+    if (CONFIG.USE_MOCK_DATA) throw new Error('Transfers require Live Flask API mode.');
+    return this.fetchWithAuth('/transfers/' + id + '/' + action, {method:'POST',body:JSON.stringify(data)});
+  },
+
+  async requestPasswordReset(email) {
+    const response = await fetch(CONFIG.API_BASE_URL + '/auth/forgot-password', {method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({email})});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.message || 'Could not process reset request.');
+    return data;
+  },
+
+  async resetPassword(token, password) {
+    const response = await fetch(CONFIG.API_BASE_URL + '/auth/reset-password', {method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,password})});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.message || 'Could not reset password.');
+    return data;
+  },
+
   async deleteBatch(id) {
     if (!CONFIG.USE_MOCK_DATA) {
       try {
@@ -993,11 +1135,7 @@ const api = {
   // INVENTORY & TRANSACTIONS API
   // --------------------------------------------------------------------------
   async getTransactions() {
-    if (!CONFIG.USE_MOCK_DATA) {
-      try {
-        return await this.fetchWithAuth('/transactions');
-      } catch (e) { /* fall back */ }
-    }
+    if (!CONFIG.USE_MOCK_DATA) return (await this.fetchWithAuth('/transactions')).data || [];
     return getStore('transactions');
   },
 
@@ -1088,16 +1226,18 @@ const api = {
   // --------------------------------------------------------------------------
   // AVAILABILITY (PUBLIC SEARCH) API
   // --------------------------------------------------------------------------
-  async getAvailability(query = {}, city = '', pincode = '', statusFilter = 'All') {
+  async getAvailability(query = {}, city = '', pincode = '', statusFilter = 'All', location = {}) {
     if (!CONFIG.USE_MOCK_DATA) {
       try {
         const params = new URLSearchParams({
           q: typeof query === 'string' ? query : (query.q || ''),
           city: city || (query.city || ''),
           pincode: pincode || (query.pincode || ''),
-          status: statusFilter || (query.status || 'All')
+          status: statusFilter || (query.status || 'All'),
+          latitude: location.latitude ?? '', longitude: location.longitude ?? ''
         });
-        return await this.fetchWithAuth(`/availability?${params.toString()}`);
+        const response = await this.fetchWithAuth(`/availability?${params.toString()}`);
+        return response.data || response.results || [];
       } catch (e) { /* fall back */ }
     }
 
@@ -1129,7 +1269,18 @@ const api = {
       results = results.filter(item => item.status.toLowerCase() === sStr.toLowerCase());
     }
 
-    return results;
+    // Older browsers may already have the demo fixtures in localStorage without
+    // coordinates. Restore only locations from the seeded demo branch records.
+    const demoCoordinatesByPincode = {
+      '400001': {latitude:18.9322,longitude:72.8347},
+      '400012': {latitude:19.0028,longitude:72.8441},
+      '110001': {latitude:28.6315,longitude:77.2167}
+    };
+    return results.map(item => {
+      if (item.latitude != null && item.longitude != null) return item;
+      const coordinates = demoCoordinatesByPincode[item.pincode];
+      return coordinates ? {...item,...coordinates} : item;
+    });
   },
 
   // --------------------------------------------------------------------------
@@ -1137,9 +1288,8 @@ const api = {
   // --------------------------------------------------------------------------
   async getDashboardStats() {
     if (!CONFIG.USE_MOCK_DATA) {
-      try {
-        return await this.fetchWithAuth('/dashboard/stats');
-      } catch (e) { /* fall back */ }
+      const response = await this.fetchWithAuth('/dashboard/stats');
+      return response.data;
     }
 
     const medicines = await this.getMedicines();
@@ -1172,6 +1322,59 @@ const api = {
   // --------------------------------------------------------------------------
   // USERS API
   // --------------------------------------------------------------------------
+  async getPharmacies(activeOnly = false) {
+    if (CONFIG.USE_MOCK_DATA) {
+      const rows = getStore('availability');
+      const seen = new Map();
+      rows.forEach(r => {
+        const name = r.pharmacyName || r.pharmacy;
+        if (name && !seen.has(name)) seen.set(name, {id:name,name,city:r.city||'',pincode:r.pincode||'',address:r.address||'',contact:r.contactPhone||'',is_active:true});
+      });
+      return [...seen.values()];
+    }
+    const response = await this.fetchWithAuth('/pharmacies' + (activeOnly ? '?active=true' : ''));
+    return response.data || [];
+  },
+
+  async createPharmacy(data) {
+    if (CONFIG.USE_MOCK_DATA) throw new Error('Switch to Live Flask API mode to manage database pharmacies.');
+    return (await this.fetchWithAuth('/pharmacies', { method: 'POST', body: JSON.stringify(data) })).data;
+  },
+
+  async updatePharmacy(id, data) {
+    if (CONFIG.USE_MOCK_DATA) throw new Error('Switch to Live Flask API mode to manage database pharmacies.');
+    return (await this.fetchWithAuth('/pharmacies/' + id, { method: 'PUT', body: JSON.stringify(data) })).data;
+  },
+
+  async deletePharmacy(id) {
+    if (CONFIG.USE_MOCK_DATA) throw new Error('Switch to Live Flask API mode to manage database pharmacies.');
+    return this.fetchWithAuth('/pharmacies/' + id, { method: 'DELETE' });
+  },
+
+  async getSuppliers() {
+    if (CONFIG.USE_MOCK_DATA) {
+      const names = [...new Set(getStore('batches').map(b => b.supplier).filter(Boolean))];
+      return names.map(name => ({id:name,name,contact:'',email:'',address:'',batch_count:0}));
+    }
+    const response = await this.fetchWithAuth('/suppliers');
+    return response.data || [];
+  },
+
+  async createSupplier(data) {
+    if (CONFIG.USE_MOCK_DATA) throw new Error('Switch to Live Flask API mode to manage database suppliers.');
+    return (await this.fetchWithAuth('/suppliers', { method: 'POST', body: JSON.stringify(data) })).data;
+  },
+
+  async updateSupplier(id, data) {
+    if (CONFIG.USE_MOCK_DATA) throw new Error('Switch to Live Flask API mode to manage database suppliers.');
+    return (await this.fetchWithAuth('/suppliers/' + id, { method: 'PUT', body: JSON.stringify(data) })).data;
+  },
+
+  async deleteSupplier(id) {
+    if (CONFIG.USE_MOCK_DATA) throw new Error('Switch to Live Flask API mode to manage database suppliers.');
+    return this.fetchWithAuth('/suppliers/' + id, { method: 'DELETE' });
+  },
+
   async getUsers() {
     if (!CONFIG.USE_MOCK_DATA) {
       try {
@@ -1223,11 +1426,7 @@ const api = {
   // SETTINGS API
   // --------------------------------------------------------------------------
   async getSettings() {
-    if (!CONFIG.USE_MOCK_DATA) {
-      try {
-        return await this.fetchWithAuth('/settings');
-      } catch (e) { /* fall back */ }
-    }
+    if (!CONFIG.USE_MOCK_DATA) return (await this.fetchWithAuth('/settings')).data;
     return getStore('settings');
   },
 

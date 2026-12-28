@@ -228,3 +228,17 @@ pytest
 2. Start the Flask backend: `python app.py` (running on `http://127.0.0.1:5000`).
 3. Start the frontend: `python -m http.server 3000` (running on `http://localhost:3000`).
 4. Log in using `dr.sharma@meditrack.org` / `admin123`.
+
+## 8. Advanced Inventory Workflows
+
+The backend now includes pharmacy and supplier administration, batch lifecycle history, QR batch labels, notification preferences and password reset, privacy-masked map availability, branch transfers, demand forecasts, and expiry-rescue recommendations. These screens require Live API mode and an authenticated account; partner, batch, transfer, and rescue actions enforce server-side role and branch checks.
+
+### Upgrade and run
+
+Install the updated requirements and start the backend with `python app.py`. Startup creates newly introduced tables and applies the additive batch lifecycle/QR migration. Existing pharmacy, supplier, batch, and inventory records are retained. Do not run `database/schema.sql` against an existing database: that legacy script drops tables.
+
+Configure `MAIL_SERVER`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_DEFAULT_SENDER`, and `FRONTEND_BASE_URL` in `.env` for email delivery and reset links. Without SMTP configuration, notification records remain available for review but email delivery will fail and be marked accordingly. Install `qrcode[pil]` from `requirements.txt` to enable printable QR PNG labels. The public map uses Leaflet and OpenStreetMap tiles, so the map requires a browser network connection; manual latitude/longitude search remains available without browser geolocation permission.
+
+### Feature verification
+
+Run `pytest -q -p no:cacheprovider` from the backend directory. Frontend scripts can be syntax checked with `node --check` from `meditrack-frontend`. Forecasts remain unavailable until there is enough dispense history; the existing linear regression model does not provide confidence intervals, and the UI reports that limitation explicitly. Expiry-rescue scores using sparse history are marked limited/low confidence for staff review.

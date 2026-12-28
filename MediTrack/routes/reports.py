@@ -9,10 +9,31 @@ from extensions import db
 from models.batch import Batch
 from models.medicine import Medicine
 from models.transaction import StockTransaction
+from models.batch_status_history import BatchStatusHistory
 from services.analytics_service import AnalyticsService
 from routes.auth import api_response
 
 reports_bp = Blueprint('reports', __name__, url_prefix='/api/reports')
+
+@reports_bp.route('/disposals', methods=['GET'])
+def get_disposal_register():
+    """List disposal events and their recorded acquisition value."""
+    pharmacy_id = request.args.get('pharmacy_id', type=int)
+    query = BatchStatusHistory.query.join(Batch).filter(BatchStatusHistory.new_status == 'Disposed')
+    if pharmacy_id:
+        query = query.filter(Batch.pharmacy_id == pharmacy_id)
+    events = query.order_by(BatchStatusHistory.created_at.desc()).all()
+    rows = []
+    for event in events:
+        batch = event.batch
+        rows.append({
+            **event.to_dict(), 'batch_number': batch.batch_number,
+            'medicine_name': batch.medicine.name if batch.medicine else 'Unknown',
+            'pharmacy_id': batch.pharmacy_id,
+            'pharmacy_name': batch.pharmacy.name if batch.pharmacy else 'Unknown',
+            'disposed_value': round(event.quantity_at_action * event.unit_value, 2)
+        })
+    return api_response(True, 'Disposal register retrieved.', data=rows)
 
 @reports_bp.route('/stock', methods=['GET'])
 def get_stock_report():
@@ -38,7 +59,7 @@ def get_expiry_report():
     if pharmacy_id:
         query = query.filter_by(pharmacy_id=pharmacy_id)
 
-    batches = query.all()
+    batches = query.filter(Batch.lifecycle_status == 'Active').all()
 
     expired_lots = []
     near_expiry_lots = []

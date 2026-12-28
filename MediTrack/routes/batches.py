@@ -11,8 +11,12 @@ from models.medicine import Medicine
 from models.pharmacy import Pharmacy
 from models.supplier import Supplier
 from models.audit_log import AuditLog
+from models.batch_status_history import BatchStatusHistory
 from services.inventory_service import InventoryService
-from routes.auth import api_response
+from routes.auth import api_response, role_required
+from flask_login import current_user
+import base64
+from io import BytesIO
 
 batches_bp = Blueprint('batches', __name__, url_prefix='/api/batches')
 
@@ -87,6 +91,81 @@ def get_batch(batch_id):
     return api_response(True, "Batch details retrieved.", data=batch.to_dict())
 
 
+@batches_bp.route('/<batch_id>/status', methods=['PATCH'])
+@role_required(['pharmacist', 'staff'])
+def change_batch_status(batch_id):
+    pk = _parse_batch_id(batch_id)
+    if not pk:
+        return api_response(False, 'Invalid batch ID.', error_code='INVALID_ID', status_code=400)
+    payload = request.get_json(silent=True) or {}
+    status = str(payload.get('status', '')).strip().title()
+    try:
+        batch = InventoryService.transition_batch_status(pk, status, payload.get('reason'), current_user.id)
+        return api_response(True, f'Batch status changed to {status}.', data=batch.to_dict())
+    except ValueError as exc:
+        code = 'NOT_FOUND' if str(exc) == 'Batch not found.' else 'INVALID_STATUS_TRANSITION'
+        return api_response(False, str(exc), error_code=code, status_code=404 if code == 'NOT_FOUND' else 400)
+
+
+@batches_bp.route('/<batch_id>/status-history', methods=['GET'])
+@role_required(['pharmacist', 'staff'])
+def get_batch_status_history(batch_id):
+    pk = _parse_batch_id(batch_id)
+    if not pk:
+        return api_response(False, 'Invalid batch ID.', error_code='INVALID_ID', status_code=400)
+    batch = db.session.get(Batch, pk)
+    if not batch:
+        return api_response(False, 'Batch not found.', error_code='NOT_FOUND', status_code=404)
+    history = BatchStatusHistory.query.filter_by(batch_id=pk).order_by(BatchStatusHistory.created_at.desc()).all()
+    return api_response(True, 'Batch status history retrieved.', data=[item.to_dict() for item in history])
+
+
+@batches_bp.route('/identify', methods=['POST'])
+@role_required(['pharmacist', 'staff'])
+def identify_batch():
+    """Resolve a scanned opaque QR payload or a printed batch number."""
+    payload = request.get_json(silent=True) or {}
+    code = str(payload.get('code', '')).strip()
+    if not code:
+        return api_response(False, 'Scan or enter a batch code.', error_code='VALIDATION_ERROR', status_code=400)
+    if code.upper().startswith('MEDITRACK:'):
+        code = code.split(':', 1)[1].strip()
+        batch = Batch.query.filter_by(qr_token=code).first()
+    else:
+        batch = Batch.query.filter(db.func.upper(Batch.batch_number) == code.upper()).first()
+    if not batch:
+        return api_response(False, 'No batch matches this code.', error_code='NOT_FOUND', status_code=404)
+    return api_response(True, 'Batch identified.', data={
+        'id': f'BAT-{batch.id}', 'batch_id': batch.id, 'batch_number': batch.batch_number,
+        'medicine_id': f'MED-{batch.medicine_id}', 'medicine_name': batch.medicine.name,
+        'pharmacy_id': batch.pharmacy_id, 'pharmacy_name': batch.pharmacy.name,
+        'supplier_id': batch.supplier_id, 'manufacturing_date': batch.manufacturing_date.isoformat(),
+        'expiry_date': batch.expiry_date.isoformat(), 'quantity': batch.quantity,
+        'lifecycle_status': batch.lifecycle_status
+    })
+
+
+@batches_bp.route('/<batch_id>/label', methods=['GET'])
+@role_required(['pharmacist', 'staff'])
+def get_batch_label(batch_id):
+    pk = _parse_batch_id(batch_id)
+    batch = db.session.get(Batch, pk) if pk else None
+    if not batch:
+        return api_response(False, 'Batch not found.', error_code='NOT_FOUND', status_code=404)
+    try:
+        import qrcode
+        image = qrcode.make(f'MEDITRACK:{batch.qr_token}')
+        buffer = BytesIO()
+        image.save(buffer, format='PNG')
+    except ImportError:
+        return api_response(False, 'QR label generation requires the qrcode package. Install project requirements.', error_code='DEPENDENCY_MISSING', status_code=503)
+    return api_response(True, 'QR label generated.', data={
+        'image': 'data:image/png;base64,' + base64.b64encode(buffer.getvalue()).decode('ascii'),
+        'batch_number': batch.batch_number, 'medicine_name': batch.medicine.name,
+        'expiry_date': batch.expiry_date.isoformat()
+    })
+
+
 @batches_bp.route('', methods=['POST'])
 def create_batch():
     """
@@ -116,11 +195,15 @@ def create_batch():
     if not expiry_str:
         return api_response(False, "Expiry date is mandatory.", error_code="VALIDATION_ERROR", status_code=400)
 
-    # Resolve Pharmacy (default to first active pharmacy if not specified)
+    # Resolve pharmacy from the database; require explicit branch selection.
     pharmacy_id = payload.get('pharmacyId') or payload.get('pharmacy_id')
-    if not pharmacy_id:
-        p_first = Pharmacy.query.filter_by(is_active=True).first()
-        pharmacy_id = p_first.id if p_first else 1
+    try:
+        pharmacy_id = int(pharmacy_id)
+    except (TypeError, ValueError):
+        return api_response(False, "A valid pharmacy selection is required.", error_code="VALIDATION_ERROR", status_code=400)
+    pharmacy = db.session.get(Pharmacy, pharmacy_id)
+    if not pharmacy or not pharmacy.is_active:
+        return api_response(False, "Selected pharmacy is unavailable.", error_code="INVALID_PHARMACY", status_code=400)
 
     try:
         qty = int(payload.get('quantity', 0))
@@ -132,16 +215,14 @@ def create_batch():
     mfg_str = payload.get('mfgDate') or payload.get('manufacturing_date')
     mfg_date = datetime.strptime(mfg_str, '%Y-%m-%d').date() if mfg_str else date.today()
 
-    # Resolve Supplier
-    supplier_name = (payload.get('supplier') or payload.get('supplier_name') or '').strip()
-    supplier_id = None
-    if supplier_name:
-        supp = Supplier.query.filter(Supplier.name.ilike(supplier_name)).first()
-        if not supp:
-            supp = Supplier(name=supplier_name, created_at=datetime.utcnow())
-            db.session.add(supp)
-            db.session.flush()
-        supplier_id = supp.id
+    # Supplier selection must reference the supplier directory.
+    supplier_id = payload.get('supplierId') or payload.get('supplier_id')
+    try:
+        supplier_id = int(supplier_id) if supplier_id not in (None, '') else None
+    except (TypeError, ValueError):
+        return api_response(False, "Select a supplier from the supplier directory.", error_code="INVALID_SUPPLIER", status_code=400)
+    if supplier_id and not db.session.get(Supplier, supplier_id):
+        return api_response(False, "Selected supplier does not exist.", error_code="INVALID_SUPPLIER", status_code=400)
 
     try:
         batch, txn = InventoryService.receive_stock(
@@ -188,6 +269,25 @@ def update_batch(batch_id):
         except ValueError:
             pass
 
+    if 'pharmacyId' in payload or 'pharmacy_id' in payload:
+        try:
+            pharmacy_id = int(payload.get('pharmacyId') or payload.get('pharmacy_id'))
+        except (TypeError, ValueError):
+            return api_response(False, "Invalid pharmacy selection.", error_code="VALIDATION_ERROR", status_code=400)
+        pharmacy = db.session.get(Pharmacy, pharmacy_id)
+        if not pharmacy or not pharmacy.is_active:
+            return api_response(False, "Selected pharmacy is unavailable.", error_code="INVALID_PHARMACY", status_code=400)
+        batch.pharmacy_id = pharmacy_id
+    if 'supplierId' in payload or 'supplier_id' in payload:
+        value = payload.get('supplierId') or payload.get('supplier_id')
+        try:
+            supplier_id = int(value) if value not in (None, '') else None
+        except (TypeError, ValueError):
+            return api_response(False, "Invalid supplier selection.", error_code="INVALID_SUPPLIER", status_code=400)
+        if supplier_id and not db.session.get(Supplier, supplier_id):
+            return api_response(False, "Selected supplier does not exist.", error_code="INVALID_SUPPLIER", status_code=400)
+        batch.supplier_id = supplier_id
+
     if 'batchNumber' in payload or 'batch_number' in payload:
         batch.batch_number = (payload.get('batchNumber') or payload.get('batch_number')).strip().upper()
 
@@ -213,12 +313,13 @@ def delete_batch(batch_id):
         return api_response(False, "Batch not found.", error_code="NOT_FOUND", status_code=404)
 
     txn_count = batch.stock_transactions.count()
+    status_history_count = batch.status_history.count()
     is_archive = request.args.get('archive', '').lower() == 'true'
 
-    if txn_count > 0 and not is_archive:
+    if (txn_count > 0 or status_history_count > 0) and not is_archive:
         return api_response(
             False,
-            f"Cannot delete Batch {batch.batch_number}: It has {txn_count} historical audit transactions. Batches with transaction history must be archived or zeroed via stock adjustment.",
+            f"Cannot delete Batch {batch.batch_number}: It has {txn_count} stock transaction(s) and {status_history_count} status history record(s). Historical batches must be archived.",
             error_code="HISTORICAL_TRANSACTIONS_EXIST",
             status_code=400
         )

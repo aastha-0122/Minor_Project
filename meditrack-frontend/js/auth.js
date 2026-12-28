@@ -36,13 +36,15 @@ const auth = {
       try {
         const response = await fetch(`${CONFIG.API_BASE_URL}/auth/login`, {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email, password })
         });
-        const data = await response.json();
+        const body = await response.json();
         if (!response.ok) {
-          throw new Error(data.message || 'Login failed');
+          throw new Error(body.message || 'Login failed');
         }
+        const data = body.data || body;
 
         const storage = rememberMe ? localStorage : sessionStorage;
         storage.setItem(CONFIG.CURRENT_USER_KEY, JSON.stringify(data.user));
@@ -94,7 +96,7 @@ const auth = {
     const isPublicPage = window.location.pathname.endsWith('availability.html') || 
                          window.location.pathname.endsWith('index.html');
 
-    if (!this.isAuthenticated() && !isLoginPage && !isPublicPage) {
+    if (!this.isAuthenticated() && !isLoginPage && !isPublicPage && CONFIG.USE_MOCK_DATA) {
       // In standalone demo preview, if not set, auto-initialize demo user so pages don't block
       const defaultUser = {
         id: "USR-01",
@@ -104,6 +106,8 @@ const auth = {
         pharmacy: "Central Hospital Pharmacy"
       };
       localStorage.setItem(CONFIG.CURRENT_USER_KEY, JSON.stringify(defaultUser));
+    } else if (!this.isAuthenticated() && !isLoginPage && !isPublicPage) {
+      window.location.href = 'login.html';
     }
   },
 

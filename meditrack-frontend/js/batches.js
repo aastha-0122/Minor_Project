@@ -39,6 +39,7 @@ function updateBatchCounters() {
 
 async function populateMedicineDropdowns() {
   const medicines = await api.getMedicines();
+  const [pharmacies, suppliers] = await Promise.all([api.getPharmacies(true), api.getSuppliers()]);
   const addSelect = document.getElementById('addBatchMedicine');
   const editSelect = document.getElementById('editBatchMedicine');
 
@@ -47,6 +48,23 @@ async function populateMedicineDropdowns() {
 
   if (addSelect) addSelect.innerHTML = options;
   if (editSelect) editSelect.innerHTML = options;
+
+  const pharmacyOptions = '<option value="" disabled selected>-- Select Pharmacy --</option>' +
+    pharmacies.map(p => `<option value="${p.id}" data-name="${p.name}">${p.name} · ${p.city || ''}</option>`).join('');
+  const supplierOptions = '<option value="" disabled selected>-- Select Supplier --</option>' +
+    suppliers.map(s => `<option value="${s.id}" data-name="${s.name}">${s.name}</option>`).join('');
+  const addPharmacy = document.getElementById('addBatchPharmacy');
+  const editPharmacy = document.getElementById('editBatchPharmacy');
+  const filterPharmacy = document.getElementById('batchPharmacyFilter');
+  const pharmacyFilterOptions = '<option value="All">All Pharmacy Branches</option>' +
+    pharmacies.map(p => `<option value="${p.name}">${p.name}</option>`).join('');
+  if (addPharmacy) addPharmacy.innerHTML = pharmacyOptions;
+  if (editPharmacy) editPharmacy.innerHTML = pharmacyOptions;
+  if (filterPharmacy) filterPharmacy.innerHTML = pharmacyFilterOptions;
+  ['addBatchSupplier','editBatchSupplier'].forEach(id => {
+    const select = document.getElementById(id);
+    if (select) select.innerHTML = supplierOptions;
+  });
 }
 
 function applyBatchFilters() {
@@ -114,7 +132,7 @@ function renderBatchesTable() {
           <div class="small text-slate-400">Mfg: ${formatDate(batch.mfgDate)}</div>
         </td>
         <td>${daysBadge}</td>
-        <td><span class="${batch.badgeClass}">${batch.expiryStatus}</span></td>
+        <td><span class="${batch.badgeClass}">${batch.expiryStatus}</span><div class="small mt-1"><span class="badge ${batch.lifecycleStatus === 'Active' ? 'text-bg-success' : 'text-bg-secondary'}">${batch.lifecycleStatus || 'Active'}</span></div></td>
         <td class="small text-slate-600">${batch.supplier || 'Direct'}</td>
         <td class="fw-medium text-slate-700">${formatCurrency(batch.purchasePrice)}</td>
         <td class="text-end">
@@ -122,9 +140,10 @@ function renderBatchesTable() {
             <button class="btn btn-outline-primary" title="Edit Batch" onclick="openEditBatchModal('${batch.id}')">
               <i class="bi bi-pencil"></i>
             </button>
-            <button class="btn btn-outline-warning" title="Quarantine / Adjust" onclick="quarantineBatch('${batch.id}', '${batch.batchNumber}')">
+            <button class="btn btn-outline-warning" title="Change lifecycle status" onclick="quarantineBatch('${batch.id}', '${batch.batchNumber}')">
               <i class="bi bi-shield-slash"></i>
             </button>
+            <button class="btn btn-outline-secondary" title="Print QR label" onclick="printBatchLabel('${batch.id}')"><i class="bi bi-qr-code"></i></button>
             <button class="btn btn-outline-danger" title="Delete Batch" onclick="deleteBatchRecord('${batch.id}', '${batch.batchNumber}')">
               <i class="bi bi-trash"></i>
             </button>
@@ -133,6 +152,16 @@ function renderBatchesTable() {
       </tr>
     `;
   }).join('');
+}
+
+async function printBatchLabel(id) {
+  const printWindow = window.open('', '_blank', 'width=420,height=560');
+  if (!printWindow) { showToast('Allow pop-ups to print the batch label.', 'warning'); return; }
+  try {
+    const label = await api.getBatchLabel(id);
+    printWindow.document.write(`<!doctype html><html><head><title>Batch QR Label</title><style>body{font-family:Arial,sans-serif;text-align:center;padding:24px}img{width:240px;height:240px}.batch{font: bold 20px monospace}</style></head><body><h2>${label.medicine_name}</h2><div class="batch">${label.batch_number}</div><p>Expiry: ${label.expiry_date}</p><img src="${label.image}" alt="Secure batch QR code"><script>window.onload=()=>window.print()<\/script></body></html>`);
+    printWindow.document.close();
+  } catch (error) { printWindow.close(); showToast(error.message, 'danger'); }
 }
 
 // --------------------------------------------------------------------------
@@ -167,33 +196,31 @@ function openEditBatchModal(id) {
   document.getElementById('editBatchId').value = batch.id;
   document.getElementById('editBatchNumber').value = batch.batchNumber;
   document.getElementById('editBatchMedicine').value = batch.medicineId;
-  document.getElementById('editBatchPharmacy').value = batch.pharmacy || 'Central Hospital Pharmacy';
+  document.getElementById('editBatchPharmacy').value = api.isMock() ? (batch.pharmacy || '') : String(batch.pharmacy_id || '');
   document.getElementById('editBatchMfg').value = batch.mfgDate;
   document.getElementById('editBatchExpiry').value = batch.expiryDate;
   document.getElementById('editBatchQuantity').value = batch.quantity;
   document.getElementById('editBatchPrice').value = batch.purchasePrice;
-  document.getElementById('editBatchSupplier').value = batch.supplier || '';
+  document.getElementById('editBatchSupplier').value = api.isMock() ? (batch.supplier || '') : String(batch.supplier_id || '');
 
   const modalEl = document.getElementById('editBatchModal');
   if (modalEl) new bootstrap.Modal(modalEl).show();
 }
 
 function quarantineBatch(id, batchNumber) {
-  showConfirm("Quarantine Batch", `Are you sure you want to flag Batch ${batchNumber} for clinical quarantine and removal from active inventory?`, async () => {
-    try {
-      await api.createTransaction({
-        batchNumber: batchNumber,
-        type: 'ADJUSTMENT',
-        quantity: 0,
-        remarks: `Quarantined Batch ${batchNumber} due to quality inspection`,
-        user: auth.getUser()?.name || "Dr. Rajesh Sharma"
-      });
-      showToast(`Batch ${batchNumber} marked for quarantine inspection.`, "warning");
-      await loadBatches();
-    } catch (e) {
-      showToast(e.message, "danger");
-    }
-  });
+  const batch = allBatches.find(item => item.id === id);
+  if (!batch) return;
+  const current = batch.lifecycleStatus || 'Active';
+  const choices = current === 'Active' ? ['Quarantined'] : current === 'Quarantined' ? ['Active', 'Disposed', 'Returned'] : [];
+  if (!choices.length) { showToast(`${current} batches are terminal and cannot change status.`, 'warning'); return; }
+  const status = prompt(`Current status: ${current}. Enter target status (${choices.join(', ')}):`, choices[0]);
+  if (!status) return;
+  const reason = prompt(`Reason for changing Batch ${batchNumber} to ${status}:`);
+  if (!reason) return;
+  api.updateBatchStatus(id, status.trim(), reason).then(async () => {
+    showToast(`Batch ${batchNumber} is now ${status}.`, 'success');
+    await loadBatches();
+  }).catch(error => showToast(error.message, 'danger'));
 }
 
 function deleteBatchRecord(id, batchNumber) {
@@ -223,16 +250,20 @@ function initBatchForms() {
       const selectedOption = medSelect.options[medSelect.selectedIndex];
       const medicineName = selectedOption.getAttribute('data-name') || selectedOption.text;
 
+      const pharmacySelect = document.getElementById('addBatchPharmacy');
+      const supplierSelect = document.getElementById('addBatchSupplier');
       const batchData = {
         medicineId: medSelect.value,
         medicineName: medicineName,
         batchNumber: document.getElementById('addBatchNumber').value.trim().toUpperCase(),
-        pharmacy: document.getElementById('addBatchPharmacy').value,
+        pharmacy: pharmacySelect.options[pharmacySelect.selectedIndex]?.dataset.name || pharmacySelect.value,
+        pharmacyId: api.isMock() ? null : pharmacySelect.value,
         mfgDate: document.getElementById('addBatchMfg').value,
         expiryDate: document.getElementById('addBatchExpiry').value,
         quantity: Number(document.getElementById('addBatchQuantity').value),
         purchasePrice: Number(document.getElementById('addBatchPrice').value),
-        supplier: document.getElementById('addBatchSupplier').value.trim()
+        supplier: supplierSelect.options[supplierSelect.selectedIndex]?.dataset.name || supplierSelect.value,
+        supplierId: api.isMock() ? null : supplierSelect.value
       };
 
       try {
@@ -263,16 +294,20 @@ function initBatchForms() {
       const selectedOption = medSelect.options[medSelect.selectedIndex];
       const medicineName = selectedOption.getAttribute('data-name') || selectedOption.text;
 
+      const pharmacySelect = document.getElementById('editBatchPharmacy');
+      const supplierSelect = document.getElementById('editBatchSupplier');
       const batchData = {
         medicineId: medSelect.value,
         medicineName: medicineName,
         batchNumber: document.getElementById('editBatchNumber').value.trim().toUpperCase(),
-        pharmacy: document.getElementById('editBatchPharmacy').value,
+        pharmacy: pharmacySelect.options[pharmacySelect.selectedIndex]?.dataset.name || pharmacySelect.value,
+        pharmacyId: api.isMock() ? null : pharmacySelect.value,
         mfgDate: document.getElementById('editBatchMfg').value,
         expiryDate: document.getElementById('editBatchExpiry').value,
         quantity: Number(document.getElementById('editBatchQuantity').value),
         purchasePrice: Number(document.getElementById('editBatchPrice').value),
-        supplier: document.getElementById('editBatchSupplier').value.trim()
+        supplier: supplierSelect.options[supplierSelect.selectedIndex]?.dataset.name || supplierSelect.value,
+        supplierId: api.isMock() ? null : supplierSelect.value
       };
 
       try {

@@ -65,6 +65,9 @@
         </a>
 
         <div class="nav-section-title">Administration</div>
+        <a href="partners.html" class="sidebar-item"><i class="bi bi-building"></i><span>Pharmacies &amp; Suppliers</span></a>
+        <a href="transfers.html" class="sidebar-item"><i class="bi bi-arrow-left-right"></i><span>Stock Transfers</span></a>
+        <a href="rescue.html" class="sidebar-item"><i class="bi bi-recycle"></i><span>Expiry Rescue</span></a>
         <a href="users.html" class="sidebar-item">
           <i class="bi bi-people-fill"></i>
           <span>Users</span>
@@ -215,9 +218,6 @@
                 <!-- Pharmacy Filter -->
                 <select id="batchPharmacyFilter" class="form-select form-select-sm" style="min-width: 180px;">
                   <option value="All">All Pharmacy Branches</option>
-                  <option value="Central Hospital Pharmacy">Central Hospital Pharmacy</option>
-                  <option value="East Wing Dispensary">East Wing Dispensary</option>
-                  <option value="North Outpatient Clinic">North Outpatient Clinic</option>
                 </select>
 
                 <button type="button" id="resetBatchFiltersBtn" class="btn btn-outline-secondary btn-sm" title="Clear Filters">
@@ -300,16 +300,14 @@
               <div class="col-md-6">
                 <label class="form-label">Dispensary Location <span class="text-danger">*</span></label>
                 <select id="addBatchPharmacy" class="form-select" required>
-                  <option value="Central Hospital Pharmacy" selected>Central Hospital Pharmacy</option>
-                  <option value="East Wing Dispensary">East Wing Dispensary</option>
-                  <option value="North Outpatient Clinic">North Outpatient Clinic</option>
+                  <option value="" selected disabled>Loading pharmacy branches…</option>
                 </select>
               </div>
 
               <!-- Supplier -->
               <div class="col-md-6">
                 <label class="form-label">Supplier / Distributor <span class="text-danger">*</span></label>
-                <input type="text" id="addBatchSupplier" class="form-control" placeholder="e.g. Apollo Wholesale Pharma" required>
+                <select id="addBatchSupplier" class="form-select" required><option value="" selected disabled>Loading suppliers…</option></select>
                 <div class="invalid-feedback">Supplier name is required.</div>
               </div>
 
@@ -376,14 +374,12 @@
               <div class="col-md-6">
                 <label class="form-label">Dispensary</label>
                 <select id="editBatchPharmacy" class="form-select">
-                  <option value="Central Hospital Pharmacy">Central Hospital Pharmacy</option>
-                  <option value="East Wing Dispensary">East Wing Dispensary</option>
-                  <option value="North Outpatient Clinic">North Outpatient Clinic</option>
+                  <option value="" selected disabled>Loading pharmacy branches…</option>
                 </select>
               </div>
               <div class="col-md-6">
                 <label class="form-label">Supplier</label>
-                <input type="text" id="editBatchSupplier" class="form-control" required>
+                <select id="editBatchSupplier" class="form-select" required><option value="" selected disabled>Loading suppliers…</option></select>
               </div>
               <div class="col-md-3">
                 <label class="form-label">Mfg Date</label>

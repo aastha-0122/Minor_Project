@@ -26,6 +26,7 @@ class Supplier(db.Model):
             'contact': self.contact,
             'email': self.email,
             'address': self.address,
+            'batch_count': self.batches.count(),
             'created_at': self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else None
         }
 

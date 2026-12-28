@@ -122,7 +122,7 @@ def dispense_stock():
 
     target_batch_id = None
     batch_num = (payload.get('batchNumber') or payload.get('batch_number') or '').strip().upper()
-    if batch_num:
+    if batch_num and not payload.get('fefo'):
         b_match = Batch.query.filter_by(pharmacy_id=pharmacy_id, batch_number=batch_num).first()
         if b_match:
             target_batch_id = b_match.id
